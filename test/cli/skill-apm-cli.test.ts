@@ -133,8 +133,10 @@ function makeChild(): EventEmitter & { stdout: EventEmitter & { setEncoding: (e:
 }
 
 describe('apm-cli adapter — subprocess integration', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    const adapter = await importFresh();
+    adapter._resetVersionCache();
   });
 
   afterEach(() => {
@@ -191,6 +193,7 @@ describe('apm-cli adapter — subprocess integration', () => {
     const cp = await import('node:child_process');
     const child = makeChild();
     (cp.spawn as unknown as ReturnType<typeof vi.fn>).mockReturnValue(child);
+    await buildExecFileMock('ok', 'apm 0.8.12');
 
     const promise = adapter.install('owner/repo');
     setImmediate(() => child.emit('close', 0));
@@ -206,6 +209,7 @@ describe('apm-cli adapter — subprocess integration', () => {
     const cp = await import('node:child_process');
     const child = makeChild();
     (cp.spawn as unknown as ReturnType<typeof vi.fn>).mockReturnValue(child);
+    await buildExecFileMock('ok', 'apm 0.8.12');
 
     const promise = adapter.install('owner/repo');
     setImmediate(() => {
@@ -221,6 +225,7 @@ describe('apm-cli adapter — subprocess integration', () => {
     const cp = await import('node:child_process');
     const child = makeChild();
     (cp.spawn as unknown as ReturnType<typeof vi.fn>).mockReturnValue(child);
+    await buildExecFileMock('ok', 'apm 0.8.12');
 
     const promise = adapter.install('owner/repo');
     setImmediate(() => {
@@ -237,6 +242,7 @@ describe('apm-cli adapter — subprocess integration', () => {
     const cp = await import('node:child_process');
     const child = makeChild();
     (cp.spawn as unknown as ReturnType<typeof vi.fn>).mockReturnValue(child);
+    await buildExecFileMock('ok', 'apm 0.8.12');
 
     const promise = adapter.pack({ cwd: '/tmp/pkg' });
     setImmediate(() => child.emit('close', 0));
@@ -252,6 +258,7 @@ describe('apm-cli adapter — subprocess integration', () => {
     const cp = await import('node:child_process');
     const child = makeChild();
     (cp.spawn as unknown as ReturnType<typeof vi.fn>).mockReturnValue(child);
+    await buildExecFileMock('ok', 'apm 0.8.12');
 
     const promise = adapter.install('owner/repo', { target: 'cursor' });
     setImmediate(() => child.emit('close', 0));
@@ -259,5 +266,93 @@ describe('apm-cli adapter — subprocess integration', () => {
 
     const callArgs = (cp.spawn as unknown as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(callArgs[1]).toEqual(['install', 'owner/repo', '--target', 'cursor']);
+  });
+
+  it('install() rejects unsafe shell metacharacters in source', async () => {
+    const adapter = await importFresh();
+    await buildExecFileMock('ok', 'apm 0.8.12');
+    await expect(adapter.install('owner/repo & rm -rf /')).rejects.toMatchObject({ kind: 'exit' });
+  });
+
+  it('install() rejects unsafe shell metacharacters in target', async () => {
+    const adapter = await importFresh();
+    await buildExecFileMock('ok', 'apm 0.8.12');
+    await expect(adapter.install('owner/repo', { target: 'copilot|evil' })).rejects.toMatchObject({ kind: 'exit' });
+  });
+
+  it('install() invokes ensureAvailable before spawning', async () => {
+    const adapter = await importFresh();
+    const cp = await import('node:child_process');
+    await buildExecFileMock('ok', 'apm 0.5.0');
+
+    await expect(adapter.install('owner/repo')).rejects.toMatchObject({ kind: 'versionTooOld' });
+    expect(cp.spawn).not.toHaveBeenCalled();
+  });
+
+  it('install() caches the version check across calls', async () => {
+    const adapter = await importFresh();
+    const cp = await import('node:child_process');
+    const child1 = makeChild();
+    const child2 = makeChild();
+    (cp.spawn as unknown as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(child1)
+      .mockReturnValueOnce(child2);
+    await buildExecFileMock('ok', 'apm 0.8.12');
+
+    const p1 = adapter.install('owner/repo-a');
+    setImmediate(() => child1.emit('close', 0));
+    await p1;
+
+    const p2 = adapter.install('owner/repo-b');
+    setImmediate(() => child2.emit('close', 0));
+    await p2;
+
+    // execFile is called only once for the version probe even across two installs.
+    expect((cp.execFile as unknown as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
+  });
+
+  it('runStreaming forwards multi-line stdout with prefix and flushes pending tail on end', async () => {
+    const adapter = await importFresh();
+    const cp = await import('node:child_process');
+    const child = makeChild();
+    (cp.spawn as unknown as ReturnType<typeof vi.fn>).mockReturnValue(child);
+    await buildExecFileMock('ok', 'apm 0.8.12');
+
+    const stdoutWrite = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+
+    const promise = adapter.install('owner/repo');
+    setImmediate(() => {
+      child.stdout.emit('data', 'line1\nline2\npartial');
+      child.stdout.emit('end');
+      child.stderr.emit('end');
+      child.emit('close', 0);
+    });
+    await promise;
+
+    const writes = stdoutWrite.mock.calls.map((c) => c[0]).filter((s) => typeof s === 'string') as string[];
+    expect(writes).toContain('[apm] line1\n');
+    expect(writes).toContain('[apm] line2\n');
+    expect(writes).toContain('[apm] partial\n');
+
+    stdoutWrite.mockRestore();
+  });
+
+  it('install() rejects with timeout kind when subprocess exceeds timeoutMs', async () => {
+    const adapter = await importFresh();
+    const cp = await import('node:child_process');
+    const child = makeChild() as ReturnType<typeof makeChild> & { kill: (s: string) => void };
+    let killed = false;
+    child.kill = ((_signal: string) => {
+      killed = true;
+      // simulate child closing after kill
+      setImmediate(() => child.emit('close', null));
+    }) as typeof child.kill;
+    (cp.spawn as unknown as ReturnType<typeof vi.fn>).mockReturnValue(child);
+    await buildExecFileMock('ok', 'apm 0.8.12');
+
+    await expect(
+      adapter.install('owner/repo', { timeoutMs: 50 })
+    ).rejects.toMatchObject({ kind: 'timeout', details: { timeoutMs: 50 } });
+    expect(killed).toBe(true);
   });
 });
