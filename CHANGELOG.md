@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed — `squad skill` aligned with APM CLI (#1049)
+- `squad skill install <source>` now delegates to `apm install <source> --target copilot` instead of fetching files via `gh api` and writing ad-hoc layout. The published APM dependency-resolution, lockfile, signature, and target-deployment behaviour is reused as-is.
+- `squad skill publish` now delegates to `apm pack --format plugin`. The previous implementation emitted an `apm.yml` containing fields outside APM's published manifest schema (e.g. `prompts:`, `instructions:` with `target:`) and referenced an `apm publish` subcommand that does not exist.
+- Removed the misleading "APM registry" framing from CLI output and help text — APM is a CLI/manifest, not a hosted registry.
+- `squad skill list` now reads from `.apm/skills/` (the canonical APM target-deploy location) and falls back to `.copilot/skills/` for legacy installs, with a hint to run `squad skill migrate`.
+- New: `squad skill migrate` performs a one-shot move of `.copilot/skills/*` to `.apm/skills/*` for users on prior versions.
+- New: a minimum APM version (currently 0.8.12 — the first release with `apm pack --format plugin`) is enforced before any subprocess call, with an actionable upgrade hint on mismatch.
+
 ## [0.9.4] - 2026-04-25
 
 ### Fixed
